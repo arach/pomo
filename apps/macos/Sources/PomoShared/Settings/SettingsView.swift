@@ -1,5 +1,7 @@
+import AppKit
 import SwiftUI
 import HudsonUI
+import PomoWindowing
 import UniformTypeIdentifiers
 
 /// The Settings window — a resizable, two-pane surface (sidebar nav + detail)
@@ -9,18 +11,18 @@ import UniformTypeIdentifiers
 struct SettingsView: View {
     @Bindable var settings: PomoSettings
     @Bindable var favorites: FavoritesStore
-    var account: AccountStatus
+    @Bindable var browserPlayback: BrowserPlaybackController
     var soundCloudAccount: AccountStatus
     var onClose: () -> Void
     var onAudioPlay: (String) -> Void = { _ in }
     var onAudioPause: () -> Void = {}
     var onAudioStop: () -> Void = {}
-    var onSignIn: () -> Void = {}
-    var onSignOut: () -> Void = {}
-    var onImportLogin: () -> Void = {}
     var onSoundCloudSignIn: () -> Void = {}
     var onSoundCloudSignOut: () -> Void = {}
     var onSoundCloudImportLogin: () -> Void = {}
+    var onOpenBrowserModule: (String, String) -> Void = { _, _ in }
+    var onSwitchBrowserProfile: (String) -> Void = { _ in }
+    var onPlaceBrowser: () -> Void = {}
 
     @Environment(\.colorScheme) private var scheme
     @State private var tab: SettingsTab = .general
@@ -221,7 +223,121 @@ struct SettingsView: View {
 
     private var audioTab: some View {
         VStack(alignment: .leading, spacing: HudSpacing.xl) {
-            group("BACKGROUND AUDIO") {
+            group("CHROME VIDEO MODULE · PREVIEW") {
+                VStack(alignment: .leading, spacing: HudSpacing.md) {
+                    HStack(spacing: HudSpacing.md) {
+                        Group {
+                            if browserPlayback.isWorking {
+                                ProgressView()
+                                    .controlSize(.small)
+                                    .tint(pal.action)
+                            } else {
+                                Image(systemName: browserPlaybackCardIcon)
+                                    .font(.system(size: 24, weight: .medium))
+                                    .foregroundStyle(browserPlaybackCardIconColor)
+                                    .accessibilityHidden(true)
+                            }
+                        }
+                        .frame(width: 32, height: 32)
+
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(browserPlaybackCardTitle)
+                                .font(HudFont.ui(HudTextSize.sm, weight: .semibold))
+                                .foregroundStyle(pal.ink)
+                            Text(browserPlayback.status)
+                                .font(HudFont.ui(HudTextSize.xs))
+                                .foregroundStyle(pal.dim)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        Spacer(minLength: 0)
+                    }
+
+                    if !browserPlayback.hasAccessibilityPermission,
+                       browserPlayback.permissionRequestStarted {
+                        accessibilityInstallFallback
+                    } else {
+                        if browserPlayback.hasAccessibilityPermission,
+                           !browserPlayback.isConnected {
+                            inputSurface(icon: "play.rectangle") {
+                                BrandTextField(
+                                    text: settings.binding(\.audioURL),
+                                    placeholder: "Paste a YouTube URL…",
+                                    textColor: pal.ink,
+                                    selectionColor: pal.action
+                                )
+                                .frame(maxWidth: .infinity)
+                            }
+
+                        }
+
+                        if !browserPlayback.availableProfiles.isEmpty {
+                            row(
+                                "Chrome profile",
+                                subtitle: selectedChromeProfileSubtitle
+                            ) {
+                                Picker(
+                                    "Chrome profile",
+                                    selection: settings.binding(\.chromeProfileDirectory)
+                                ) {
+                                    ForEach(browserPlayback.availableProfiles) { profile in
+                                        Text(chromeProfilePickerTitle(profile))
+                                            .tag(profile.directoryName)
+                                    }
+                                }
+                                .labelsHidden()
+                                .pickerStyle(.menu)
+                                .frame(maxWidth: 230)
+                                .accessibilityLabel("Chrome profile")
+                                .onChange(of: settings.chromeProfileDirectory) { oldValue, newValue in
+                                    guard oldValue != newValue,
+                                          browserPlayback.isConnected,
+                                          browserPlayback.connectedProfileDirectory != newValue
+                                    else { return }
+                                    onSwitchBrowserProfile(newValue)
+                                }
+                            }
+                            .disabled(browserPlayback.isWorking)
+                            .opacity(browserPlayback.isWorking ? 0.55 : 1)
+                        }
+
+                        HStack(spacing: HudSpacing.sm) {
+                            if !browserPlayback.hasAccessibilityPermission {
+                                button("Allow Pomo…", icon: "hand.raised", kind: .primary) {
+                                    browserPlayback.requestPermission()
+                                }
+                            } else if !browserPlayback.isConnected {
+                                button("Open Chrome Module", icon: "macwindow.badge.plus", kind: .primary) {
+                                    onOpenBrowserModule(
+                                        settings.audioURL,
+                                        settings.chromeProfileDirectory
+                                    )
+                                }
+                            } else {
+                                button("Play / Pause", icon: "playpause.fill", kind: .primary) {
+                                    browserPlayback.togglePlayback()
+                                }
+                                button("Redock", icon: "rectangle.split.2x1") {
+                                    onPlaceBrowser()
+                                }
+                                button("Close Module") {
+                                    browserPlayback.closeCompanion()
+                                }
+                            }
+                            Spacer(minLength: 0)
+                        }
+                        .disabled(browserPlayback.isWorking)
+                        .opacity(browserPlayback.isWorking ? 0.55 : 1)
+                    }
+
+                    Text("Chrome uses the selected profile exactly as it is, including your existing YouTube sign-in. Pomo only positions and controls this companion window; your other Chrome windows stay untouched.")
+                        .font(HudFont.ui(HudTextSize.xs))
+                        .foregroundStyle(pal.dim)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(HudSpacing.lg)
+            }
+
+            group("WEBKIT AUDIO · LEGACY") {
                 VStack(alignment: .leading, spacing: HudSpacing.lg) {
                     inputSurface(icon: "link") {
                         BrandTextField(
@@ -252,7 +368,7 @@ struct SettingsView: View {
                             .foregroundStyle(pal.dim)
                     }
 
-                    Text("Audio only — no video. Works with playlists & live streams.")
+                    Text("The existing audio-only route. The real Chrome module above is its replacement path for YouTube.")
                         .font(HudFont.ui(HudTextSize.xs))
                         .foregroundStyle(pal.dim)
                 }
@@ -332,46 +448,6 @@ struct SettingsView: View {
                 addFavoriteSection
             }
 
-            group("YOUTUBE ACCOUNT") {
-                HStack(spacing: HudSpacing.md) {
-                    accountAvatar
-                        .frame(width: 32, height: 32)
-                        .clipShape(Circle())
-                        .overlay(Circle().stroke(pal.border, lineWidth: 1))
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(account.signedIn ? (account.name ?? "Signed in") : "Not signed in")
-                            .font(HudFont.ui(HudTextSize.sm, weight: .medium))
-                            .foregroundStyle(pal.ink)
-                        Text(account.signedIn ? "Ad-free with Premium" : "Sign in to skip ads")
-                            .font(HudFont.ui(HudTextSize.xs))
-                            .foregroundStyle(pal.dim)
-                    }
-                    Spacer()
-                    if account.signedIn {
-                        button("Sign out") { onSignOut() }
-                    } else {
-                        button("Sign in", icon: "person.crop.circle", kind: .primary) { onSignIn() }
-                    }
-                }
-                .padding(HudSpacing.lg)
-
-                rowDivider
-
-                HStack {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Import login from browser")
-                            .font(HudFont.ui(HudTextSize.sm))
-                            .foregroundStyle(pal.ink)
-                        Text("Reuse a YouTube session you're already signed into.")
-                            .font(HudFont.ui(HudTextSize.xs))
-                            .foregroundStyle(pal.dim)
-                    }
-                    Spacer()
-                    button("Import…") { onImportLogin() }
-                }
-                .padding(HudSpacing.lg)
-            }
-
             group("SOUNDCLOUD ACCOUNT") {
                 HStack(spacing: HudSpacing.md) {
                     Image(systemName: soundCloudAccount.signedIn ? "person.crop.circle.fill" : "person.crop.circle")
@@ -411,6 +487,115 @@ struct SettingsView: View {
                 }
                 .padding(HudSpacing.lg)
             }
+        }
+        .task {
+            browserPlayback.refreshChromeProfiles()
+            normalizeChromeProfileSelection()
+            while !Task.isCancelled {
+                browserPlayback.refreshAccessibilityPermission()
+                try? await Task.sleep(for: .seconds(1))
+            }
+        }
+    }
+
+    private var browserPlaybackCardTitle: String {
+        if browserPlayback.isConnected {
+            if browserPlayback.connectedProfileName.isEmpty {
+                return "Chrome module ready"
+            }
+            return "Chrome module ready · \(browserPlayback.connectedProfileName)"
+        }
+        if browserPlayback.state == .connecting {
+            return "Opening Chrome module"
+        }
+        if browserPlayback.state == .failed {
+            return "Chrome module needs attention"
+        }
+        if browserPlayback.hasAccessibilityPermission {
+            return "Real Chrome, composed with Pomo"
+        }
+        return "Accessibility access needed"
+    }
+
+    private var selectedChromeProfileSubtitle: String {
+        guard let profile = browserPlayback.profile(for: settings.chromeProfileDirectory) else {
+            return "Choose which signed-in Chrome identity owns this module."
+        }
+        return profile.accountLabel ?? profile.directoryName
+    }
+
+    private func chromeProfilePickerTitle(_ profile: ChromeProfile) -> String {
+        guard let account = profile.accountLabel,
+              account.caseInsensitiveCompare(profile.displayName) != .orderedSame
+        else { return profile.displayName }
+        return "\(profile.displayName) — \(account)"
+    }
+
+    private func normalizeChromeProfileSelection() {
+        if browserPlayback.profile(for: settings.chromeProfileDirectory) != nil { return }
+        guard let fallback = browserPlayback.defaultProfileDirectory else { return }
+        settings.chromeProfileDirectory = fallback
+        settings.saveNow()
+    }
+
+    private var browserPlaybackCardIcon: String {
+        if browserPlayback.isConnected {
+            return "checkmark.circle.fill"
+        }
+        if browserPlayback.state == .failed {
+            return "exclamationmark.triangle.fill"
+        }
+        if browserPlayback.hasAccessibilityPermission {
+            return "checkmark.shield.fill"
+        }
+        return "hand.raised.fill"
+    }
+
+    private var browserPlaybackCardIconColor: Color {
+        browserPlayback.state == .failed
+            ? pal.accent
+            : (browserPlayback.hasAccessibilityPermission ? pal.action : pal.accent)
+    }
+
+    private var accessibilityInstallFallback: some View {
+        let appURL = browserPlayback.permissionAppURL
+        return HStack(alignment: .center, spacing: HudSpacing.md) {
+            PermissionAppDragTile(
+                appURL: appURL,
+                appIcon: NSWorkspace.shared.icon(forFile: appURL.path),
+                permissionName: "Accessibility",
+                onDragCompleted: {
+                    browserPlayback.permissionAppDragCompleted()
+                }
+            )
+            .frame(width: 92, height: 92)
+
+            VStack(alignment: .leading, spacing: HudSpacing.sm) {
+                Text("Add \(browserPlayback.permissionAppName) to Accessibility")
+                    .font(HudFont.ui(HudTextSize.sm, weight: .semibold))
+                    .foregroundStyle(pal.ink)
+                Text("Open Accessibility, then drag this exact app into the list and turn it on.")
+                    .font(HudFont.ui(HudTextSize.xs))
+                    .foregroundStyle(pal.dim)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                HStack(spacing: HudSpacing.sm) {
+                    button("Open Accessibility", icon: "gearshape", kind: .primary) {
+                        browserPlayback.openAccessibilitySettings()
+                    }
+                    button("Reveal App", icon: "folder") {
+                        browserPlayback.revealPermissionApp()
+                    }
+                }
+
+                Text(appURL.path)
+                    .font(HudFont.mono(HudTextSize.micro))
+                    .foregroundStyle(pal.dim)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .textSelection(.enabled)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 
@@ -624,18 +809,6 @@ struct SettingsView: View {
         }
         newFavoriteURL = ""
         newFavoriteTitle = ""
-    }
-
-    // MARK: - Account avatar
-
-    @ViewBuilder private var accountAvatar: some View {
-        if let img = account.avatar {
-            Image(nsImage: img).resizable().aspectRatio(contentMode: .fill)
-        } else {
-            Image(systemName: account.signedIn ? "person.crop.circle.fill" : "person.crop.circle")
-                .resizable().aspectRatio(contentMode: .fit)
-                .foregroundStyle(account.signedIn ? pal.action : pal.dim)
-        }
     }
 
     // MARK: - Building blocks
@@ -876,7 +1049,7 @@ enum SettingsTab: String, CaseIterable, Identifiable {
         switch self {
         case .general:    return "General"
         case .appearance: return "Appearance"
-        case .audio:      return "Audio"
+        case .audio:      return "Audio & Video"
         case .shortcuts:  return "Shortcuts"
         }
     }
@@ -885,7 +1058,7 @@ enum SettingsTab: String, CaseIterable, Identifiable {
         switch self {
         case .general:    return "gauge.with.dots.needle.50percent"
         case .appearance: return "paintbrush"
-        case .audio:      return "music.note"
+        case .audio:      return "play.rectangle"
         case .shortcuts:  return "command"
         }
     }
@@ -894,7 +1067,7 @@ enum SettingsTab: String, CaseIterable, Identifiable {
         switch self {
         case .general:    return "Session lengths, auto-start, and the completion chime."
         case .appearance: return "Theme, watchface, and HUD panel treatment."
-        case .audio:      return "Background audio and your YouTube account."
+        case .audio:      return "Background audio and real-browser video playback."
         case .shortcuts:  return "The global hotkey that summons the HUD."
         }
     }

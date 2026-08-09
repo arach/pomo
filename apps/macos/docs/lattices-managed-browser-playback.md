@@ -1,484 +1,176 @@
-# Lattices Managed Browser Playback
+# Managed Real-Browser Playback
 
-Draft spec for using Lattices to control a real browser window for Pomo Amp
-playback, without CDP, cookie import, or Google sign-in inside `WKWebView`.
+Implementation spec for controlling a user-owned Chrome window from Pomo
+without copying cookies, embedding a Google login, or requiring companion
+automation products.
 
-Reviewed with the Lattices project through Scout: `ref:c-wu85gy`.
+This replaces the original daemon-oriented Lattices draft. The original design
+review remains traceable through Scout at `ref:c-wu85gy`, but the shipping
+boundary is now one installed product and one permission identity.
 
-## Goal
+## Product Contract
 
-Pomo Amp should offer a managed real-browser playback mode for users who want
-their normal YouTube session, including Premium, playlists, queue, and browser
-state. The browser remains a normal user browser window. Pomo Amp supplies the
-small transport HUD and visual attachment; Lattices supplies desktop/window/UI
-control.
+From the user's perspective there is only Pomo:
 
-This is not an ad blocker or ad-bypass system. Ad-free playback comes from the
-user's own Premium session in their real browser.
+- Install `Pomo.app` once.
+- Grant Accessibility to Pomo once.
+- Choose the Chrome profile that should own browser playback.
+- Open one dedicated Chrome app-mode companion from a media URL.
+- Use Pomo's normal playback and presentation controls.
 
-## Product Shape
+Lattices and Action describe internal capability boundaries, not products the
+user must install, launch, configure, or grant permissions to.
 
-- Embedded WebKit remains the lightweight default player.
-- Managed browser playback is an explicit source named `Browser`, not `Chrome`.
-- The first implementation can target Google Chrome because that is the user's
-  current logged-in Premium surface.
-- The long-term contract should be browser-agnostic: `bundleId`, `appName`, and
-  URL/window targeting should let Safari or another browser work later.
-- Pomo Amp owns playback intent, menu bar UI, now-playing display, and whether
-  the browser drawer is shown or hidden.
-- Lattices owns locating, launching, moving, focusing, observing, and clicking
-  real macOS windows.
+Chrome remains the owner of:
+
+- the user's Google and YouTube session
+- Premium status
+- cookies and credentials
+- playlists, queue, autoplay, and extensions
+- the actual YouTube page and media playback
+
+Pomo never imports the Chrome session for this mode.
+It reads only Chrome's `Local State` profile index to present profile names and
+passes the selected stable directory as `--profile-directory`; it does not read
+cookies, history, passwords, or any per-profile browser database.
+
+## Internal Architecture
+
+```text
+Pomo BrowserPlaybackController
+  ├─ PomoWindowing       companion creation, identity, placement
+  └─ PomoComputerUse     bounded semantic AX actions
+        ↓
+  one explicitly created Chrome app-mode window
+```
+
+The first implementation links both private Swift targets into Pomo:
+
+- `PomoWindowing` carries the small window-management substrate derived from
+  the Lattices model.
+- `PomoComputerUse` carries the small semantic-driving substrate derived from
+  the Action model.
+- `BrowserPlaybackController` is the only PomoShared surface consumed by UI.
+
+There is no WebSocket, localhost daemon, separate app bundle, shell command, or
+runtime lookup of a Lattices/Action installation.
+
+This source-level extraction is intentional. Neither upstream repository is
+currently packaged as a root-level Swift dependency that Pomo can consume while
+remaining independently buildable. The internal targets preserve the boundary
+and can be replaced by versioned shared products later without changing Pomo's
+user-facing controller.
+
+## Permission Model
+
+Both private modules execute in Pomo's process. macOS therefore attributes
+Accessibility access to Pomo's bundle identity.
+
+Accessibility is used only to:
+
+- enumerate Chrome's accessible windows
+- identify the new app-mode window created by Pomo
+- correlate its AX window with an exact Core Graphics window id
+- move or resize that verified window
+- park, restore, or close that verified window
+- inspect the verified window's accessible subtree
+- press a matching visible playback control
+
+The managed-browser path does not require:
+
+- Screen Recording
+- Input Monitoring
+- browser cookie access
+- Keychain access
+- CDP or a remote-debugging port
+- JavaScript from Apple Events
+- a Chrome extension
+
+Pomo Amp is bundled inside Pomo but must not request a second Accessibility
+grant. Browser automation remains owned by the main Pomo process; future Pomo
+Amp controls must route to that owner rather than instantiate another permission
+surface.
+
+## Safe Targeting
+
+Before launching Chrome, Pomo snapshots every existing Chrome window id. It
+then launches Chrome with `--profile-directory=<selection>`,
+`--app=<presentation-url>`, and the companion's intended relative size and
+position. It accepts only a new window id that appears after that request.
+Existing Chrome windows are never a fallback and are never resized.
+
+The created companion is represented by all of:
+
+```swift
+ManagedWindowTarget(
+    windowID: CGWindowID,
+    processIdentifier: pid_t,
+    bundleIdentifier: "com.google.Chrome",
+    applicationName: "Google Chrome",
+    title: "…",
+    frame: CGRect
+)
+```
+
+Every mutating operation re-verifies the exact `windowID + pid + bundleID`.
+The current CG frame is then correlated with Chrome's AX window before any AX
+mutation or semantic traversal occurs.
+
+If the window closes, the process changes, or AX-to-CG correlation becomes
+ambiguous, Pomo disconnects. It does not fall back to another Chrome window.
+
+## First Slice
+
+The current preview lives in Pomo Settings → Audio & Video:
+
+1. The user grants Accessibility to Pomo.
+2. The user pastes a YouTube or other media URL.
+3. The user chooses a named Chrome profile; Pomo remembers the stable profile
+   directory for later HUD and URL-command launches. The picker remains visible
+   while connected; choosing another profile closes only the verified companion
+   and reopens the same page with the new profile.
+4. `Open Chrome Module` asks the user's installed Chrome to create a dedicated
+   toolbar-free app-mode window from that profile. YouTube opens
+   as the ordinary first-party watch or playlist page, never as a top-level
+   `/embed/` player that lacks the enclosing-page Referer YouTube requires.
+5. Chrome receives the intended relative frame at creation. Pomo captures only
+   the newly-created window id, verifies it, and makes at most one settling
+   correction after sizing. This prevents the window from appearing at an
+   unrelated display location first.
+6. A minimal Pomo-owned trim covers only Chrome's native app-mode title strip.
+   YouTube's header, player, title, channel, metadata, and controls remain the
+   live, normal Chrome window.
+7. `Play / Pause` searches only that window's AX subtree and presses the best
+   visible Play or Pause control.
+8. Moving or resizing the HUD schedules one redock after the drag settles,
+   instead of making Chrome chase every intermediate frame or flip sides at a
+   display edge.
+9. Hiding/showing Pomo parks the companion almost entirely beyond the active
+   displays, covers Chrome's unavoidable 40-point edge handle, and restores the
+   same window; it never uses the macOS minimized-window state.
+10. `Close Module` closes only the Pomo-created companion; ordinary Chrome
+   windows remain untouched.
+
+This slice intentionally does not replace the WebKit audio engine yet. It proves
+dedicated creation, identity, permission, semantic control, and compound-window
+presentation before playback routing is changed.
+
+## Next Slices
+
+1. Add verified next/previous controls to the Pomo transport surface.
+2. Route Pomo Amp browser commands through the main Pomo permission owner.
+3. Add observable title/playback state where AX exposes it reliably.
+4. Move YouTube playback routing from WebKit to the real-browser controller.
+5. Retire YouTube cookie import after the browser path reaches parity; keep a
+   separate decision for SoundCloud and direct-media playback.
 
 ## Non-Goals
 
 - No embedded Google OAuth.
-- No cookie copying as the main auth path.
-- No CDP or remote debugging profile.
-- No direct DOM scripting of YouTube.
-- No hidden ad skipping or behavior whose purpose is to bypass ads.
-- No global media-key control that could hit the wrong YouTube/browser window.
-
-## Existing Lattices APIs We Can Use
-
-### Health and Schema
-
-- `daemon.status`: check that the local daemon is running.
-- `api.schema`: discover current method shapes at runtime.
-
-### Window Discovery
-
-- `windows.list`: enumerate visible windows with `wid`, `app`, `pid`, `title`,
-  `frame`, `spaceIds`, and `isOnScreen`.
-- `windows.get`: refresh a tracked window by `wid`.
-- `windows.search` or `lattices.search`: find a browser window by app/title/OCR.
-- `windows.changed` event subscription: update Pomo if the browser window moves,
-  closes, changes title, or is replaced. Today this event is useful as an
-  invalidation signal, but it does not include detailed frame/title diffs.
-
-Current window records do not include `bundleId`, so Pomo should treat `wid`,
-`pid`, `app`, `title`, and user adoption as the initial identity anchors.
-
-### Window Placement and Focus
-
-- `computer.launchApp`: launch/focus a browser app by app name, bundle id, or
-  explicit app path.
-- `computer.focusWindow`: present or execute focus for a resolved window.
-- `actions.execute` with `type=window.place`: preferred canonical placement
-  surface when it can target a non-terminal window by `wid`.
-- `window.place` / `window.focus`: compatibility surfaces where needed.
-- `actions.undo`: useful for debug/recovery if a placement move goes wrong.
-
-Reviewed status: `actions.execute(window.place)` already accepts
-`target: { kind: "wid", wid }` and works for non-terminal windows, but current
-placement shapes are tile/grid/fractions. Exact global frames and
-`activation: none` need Lattices extensions.
-
-### Observation
-
-- `capture.screenshotWindow`: capture the browser window into a Lattices run.
-- `ocr.scan`, `ocr.snapshot`, `ocr.search`: fallback text observation when AX
-  names are insufficient.
-- `runs.create`, `runs.get`, `runs.artifacts`: attach traces/screenshots to each
-  browser-control attempt for debugging.
-
-### UI Actions
-
-- `computer.click`: click a window-relative target using `transport=auto`, `ax`,
-  or `pointer`; supports `axLabel`, `noFocus`, `xRatio`, and `yRatio`.
-- `computer.typeWindowText`: probably not needed for normal playback, but useful
-  for search/login recovery flows if the user explicitly chooses them.
-- `computer.magicCursor` / `computer.showCursor`: optional visible affordance for
-  staged/debug mode.
-
-## Lattices API Gaps / Requests
-
-The existing API is close for window management and simple clicking. For Pomo Amp
-to use this as a product-quality playback engine, we need a few stable contracts.
-
-### 1. Generic URL Open and Window Resolve
-
-The first draft proposed `browser.window.ensure`; Lattices review pushed back on
-that shape as too browser/YouTube-specific. Keep YouTube URL normalization,
-video id matching, and transport recipes in Pomo. If Lattices adds an API here,
-it should be generic.
-
-Needed API option A:
-
-```json
-{
-  "method": "url.open",
-  "params": {
-    "appName": "Google Chrome",
-    "bundleId": "com.google.Chrome",
-    "url": "https://www.youtube.com/watch?v=...",
-    "reusePolicy": "prefer-existing-window",
-    "source": "pomo-amp"
-  }
-}
-```
-
-Needed API option B:
-
-```json
-{
-  "method": "window.resolve",
-  "params": {
-    "target": {
-      "kind": "app",
-      "app": "Google Chrome",
-      "titleContains": "YouTube"
-    },
-    "source": "pomo-amp"
-  }
-}
-```
-
-Why Pomo needs it:
-
-- `computer.launchApp` can launch an app, but it does not define URL opening or
-  reuse behavior.
-- Pomo should not spawn a new browser window on every Show.
-- Pomo needs to know whether the tracked window is still the same logical player.
-
-Milestone 1 should avoid this problem entirely by adopting a user-selected
-front browser window instead of opening URLs automatically.
-
-### 2. Stable Non-Terminal Window Placement
-
-Needed API:
-
-```json
-{
-  "method": "actions.execute",
-  "params": {
-    "type": "window.place",
-    "target": { "kind": "wid", "wid": 12345 },
-    "args": {
-      "placement": {
-        "kind": "frame",
-        "x": 1200,
-        "y": 180,
-        "w": 520,
-        "h": 340,
-        "coordinateSpace": "global"
-      },
-      "activation": "none"
-    },
-    "source": "pomo-amp"
-  }
-}
-```
-
-Requirements:
-
-- Must work for Chrome/Safari, not only terminal sessions.
-- Must return the applied frame, previous frame, display/space, and `undoable`.
-- Must support `activation: none | present | focus`.
-- Must be safe when the target is on another Space: either switch Space
-  explicitly or return a recoverable error.
-
-Reviewed status: `target.kind = "wid"` works today, but exact `frame` placement
-and non-activating placement do not.
-
-### 3. Park / Restore Without Minimize
-
-Needed API:
-
-```json
-{
-  "method": "window.park",
-  "params": {
-    "wid": 12345,
-    "mode": "park|restore",
-    "parkingFrame": { "x": 4000, "y": 200, "w": 520, "h": 340 },
-    "source": "pomo-amp"
-  }
-}
-```
-
-Why:
-
-- Minimize feels wrong and can break the mental model.
-- Pomo wants Hide Video to tuck the browser away while preserving playback and
-  the window identity.
-- A parking-frame approach is acceptable if Lattices can make it reversible and
-  robust across display changes.
-
-Fallback:
-
-- Pomo can call `window.place` to park/restore if Lattices confirms that
-  offscreen frames are supported and safe.
-
-Reviewed status: Lattices should not promise true hidden/order-out playback for
-another app's browser window. Park/restore placement is the right model.
-
-### 4. Keyboard / Shortcut Action
-
-Needed API:
-
-```json
-{
-  "method": "keyboard.send",
-  "params": {
-    "wid": 12345,
-    "key": "space",
-    "modifiers": [],
-    "focusPolicy": "focus-required",
-    "treatment": "execute",
-    "source": "pomo-amp"
-  }
-}
-```
-
-Why:
-
-- YouTube transport sometimes has better keyboard shortcuts than clickable AX
-  controls.
-- Pomo needs scoped keys so Space/Left/Right/Shift+N do not hit the wrong
-  browser window.
-
-Candidate mappings:
-
-- Play/pause: `space` or click AX label `Play`/`Pause`.
-- Next: click AX label `Next`, fallback `Shift+N` for playlist contexts.
-- Previous: click AX label `Previous`, fallback `Shift+P` or visible button.
-- Seek: `ArrowLeft` / `ArrowRight` only if the browser window is correctly
-  targeted.
-
-Reviewed status: a no-focus, window-scoped keyboard guarantee is not realistic
-with normal macOS event delivery. Any keyboard fallback must focus and verify the
-target window first. Milestone 1 should avoid keyboard fallback.
-
-### 5. Accessibility Snapshot / Element Resolve
-
-Needed API:
-
-```json
-{
-  "method": "computer.inspectWindow",
-  "params": {
-    "wid": 12345,
-    "includeScreenshot": true,
-    "includeAX": true,
-    "includeOCR": true,
-    "source": "pomo-amp"
-  }
-}
-```
-
-Expected result:
-
-```json
-{
-  "wid": 12345,
-  "screenshotArtifact": "runs/.../window.png",
-  "ax": [
-    { "role": "button", "label": "Pause", "frame": { "...": "..." } }
-  ],
-  "ocr": [
-    { "text": "Pause", "confidence": 0.93, "frame": { "...": "..." } }
-  ]
-}
-```
-
-Needed companion:
-
-```json
-{
-  "method": "computer.resolveActionTarget",
-  "params": {
-    "wid": 12345,
-    "role": "button",
-    "labels": ["Pause", "Play"],
-    "fallback": ["ocr", "ratio"],
-    "source": "pomo-amp"
-  }
-}
-```
-
-Why:
-
-- `computer.click` has `axLabel`, which is good for execution, but Pomo needs a
-  way to preflight and explain what it thinks it will press.
-- This lets the UI show "Browser controls ready" versus "Need user help".
-
-Reviewed status: avoid stable AX ids; AX elements are ephemeral. A good first
-step may be enhancing `computer.click` stage mode to return the chosen AX
-candidate without pressing.
-
-### 6. Permission Status
-
-Needed API:
-
-```json
-{
-  "method": "permissions.status",
-  "params": {
-    "capabilities": ["windowControl", "screenSearch", "voiceCapture"],
-    "source": "pomo-amp"
-  }
-}
-```
-
-Needed companion:
-
-```json
-{
-  "method": "permissions.openSettings",
-  "params": { "capability": "accessibility", "source": "pomo-amp" }
-}
-```
-
-Why:
-
-- Pomo needs to render setup state before a user presses Browser mode.
-- We should not ask blind or retry in a loop.
-- If Lattices already owns permission education, Pomo should deep-link there
-  rather than duplicate it.
-
-Reviewed status: Lattices currently models `windowControl` as Accessibility,
-`screenSearch` as Screen Recording, and `voiceCapture` as Microphone. It does
-not currently model Input Monitoring through this capability layer.
-
-### 7. Receipts and Run Traces
-
-Every mutating browser-control call should eventually return:
-
-- `requestId`
-- `runId`
-- target `wid` and app identity
-- attempted transport (`ax`, `pointer`, `keyboard`, placement)
-- before/after frame or screenshot artifact where relevant
-- `ok`, `verification`, and a human-readable trace
-
-This matters because failures will otherwise feel spooky: "play/pause just
-switched windows" is exactly the class of bug receipts should explain.
-
-Reviewed status: this is aspirational across surfaces today. Placement returns
-action receipts; computer/capture calls return run objects and artifacts. Pomo
-should tolerate that split.
-
-## Pomo App Framework
-
-### New Components
-
-`LatticesClient`
-
-- Swift JSON-RPC-over-WebSocket client to `ws://127.0.0.1:9399`.
-- Calls `daemon.status` and `api.schema` on startup.
-- Exposes typed async wrappers for the subset above.
-- Does not shell out to `lattices` or depend on Node/Bun.
-
-`ManagedBrowserPlaybackController`
-
-- Owns the Lattices-backed playback state machine.
-- Tracks `wid`, browser identity, current URL/video id, last visible frame,
-  parked frame, and readiness.
-- Converts Pomo actions into Lattices calls.
-
-`BrowserPlaybackRecipe`
-
-- Encodes browser-specific defaults for YouTube:
-  - URL normalization
-  - title/video matching
-  - play/pause/next/previous action candidates
-  - fallback coordinate ratios for the YouTube player chrome
-
-`AudioController` integration
-
-- Keep WebKit as default.
-- Add explicit source only after this is proven: `.webkit` and `.browser`.
-- Do not reintroduce CDP or cookie import as hidden source behavior.
-
-### State Machine
-
-- `unavailable`: Lattices daemon not reachable.
-- `needsPermission`: Lattices is reachable but lacks required permissions.
-- `idle`: no browser window tracked.
-- `opening`: launching/finding/navigating browser.
-- `ready`: tracked browser window is known and controls are resolvable.
-- `visible`: tracked browser window is placed next to Pomo Amp.
-- `hidden`: tracked browser window is parked/restorable.
-- `recovering`: wid disappeared or control verification failed.
-- `failed`: action failed with receipt; user can retry or open browser manually.
-
-### Action Flow
-
-Open/play URL:
-
-1. Pomo normalizes URL and extracts YouTube video id.
-2. Milestone 1: adopt an existing user-selected browser window.
-3. Future: generic `url.open` or app open URL, then resolve/adopt the window.
-4. Place window next to Amp HUD using Lattices placement.
-5. Observe/snapshot controls.
-6. Click Play or send scoped key only if the target is verified.
-7. Store `wid`, frame, source URL, and receipt.
-
-Play/pause:
-
-1. If `ready`, prefer AX button label `Pause`/`Play` with `noFocus`.
-2. If AX fails, resolve element from snapshot.
-3. Milestone 1: if AX click is ambiguous, fail with a receipt and ask for
-   user help.
-4. Future: focus target and send scoped `space` only when `wid` is still the
-   tracked browser window.
-5. Save receipt and update Pomo state optimistically only after success.
-
-Show/hide:
-
-1. Show restores last visible frame and optionally activates Pomo Amp after.
-2. Hide parks/restores without minimizing and without closing the browser.
-3. If the user manually closes the browser window, Pomo transitions to `idle`.
-
-Next/previous:
-
-1. Prefer AX button labels.
-2. Future: fall back to focused, verified keyboard shortcut.
-3. Never send global media keys.
-
-## UX
-
-- Menubar source should say `Browser` only when enabled, never `Chrome`.
-- Setup copy: "Use your real browser session for Premium playback."
-- If Lattices is unavailable: "Browser control needs Lattices running."
-- If permissions are missing: show a single setup action, not repeated prompts.
-- Debug view can show the latest Lattices receipt/run id.
-
-## Open Questions for Lattices
-
-1. Should Pomo use existing `actions.execute/window.place` directly, with an
-   extension for exact frames and activation policy?
-2. Does `window.place` already support arbitrary `wid` targets and exact frames
-   for non-terminal windows?
-3. Should Lattices add generic `url.open`, or should Pomo launch URLs itself and
-   only use Lattices for adoption/control?
-4. What is the preferred no-minimize hide strategy: parking frame, Space move,
-   ordered-out equivalent, or something else?
-5. Is a focus-required keyboard action already available but undocumented?
-6. Can `computer.click` return enough preflight detail for Pomo, or should we add
-   `computer.inspectWindow` / `computer.resolveActionTarget`?
-7. How should Pomo surface Lattices permission status without duplicating the
-   Lattices settings UI?
-8. Should the browser-control recipe live in Pomo, in Lattices, or as shared
-   declarative data?
-
-## First Milestone Proposal
-
-Build a thin spike behind a debug flag:
-
-- Add `LatticesClient` with `daemon.status`, `windows.list`, `computer.click`,
-  `capture.screenshotWindow`, and `actions.execute`.
-- Add a manual "Adopt Front Browser Window" debug action.
-- Support only show/place with fractions placement and play/pause click by AX
-  label.
-- No automatic browser launching yet.
-- No offscreen hide/park yet.
-- No keyboard fallback yet.
-- Use Lattices run receipts for every action.
-
-Success criteria:
-
-- No extra browser windows after repeated show/hide.
-- Play/pause targets the adopted YouTube window, not another YouTube tab/window.
-- Hide/show does not minimize and does not reload.
-- Failures produce a receipt with target, transport, and reason.
+- No cookie copying in managed-browser mode.
+- No remote debugging of the user's default Chrome profile.
+- No ad skipping or ad-bypass behavior.
+- No global media keys or unscoped keyboard events.
+- No adopting or resizing a pre-existing Chrome window.
+- No guessing when the companion window cannot be verified.
+- No requirement that users know about Lattices or Action.

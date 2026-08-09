@@ -11,6 +11,7 @@ struct HUDRootView: View {
     let settings: PomoSettings
     let audio: AudioController
     let favorites: FavoritesStore
+    let browserPlayback: BrowserPlaybackController
     /// Shared HUD chrome (keyboard cheat sheet), driven by HUDController's key monitor.
     let chrome: HUDChrome
     /// Dismiss the HUD (right-click → Hide). Wired by HUDController.
@@ -24,11 +25,23 @@ struct HUDRootView: View {
     /// The two on-face audio buttons show once a station is configured or
     /// something is playing. Reading `audio`/`settings` here keeps them live.
     private var audioFaceControls: AudioFaceControls {
-        AudioFaceControls(
-            enabled: !settings.audioURL.isEmpty || audio.isPlaying || !audio.currentURL.isEmpty,
-            isPlaying: audio.isPlaying,
-            drawerOpen: audio.videoOpen,
+        let chromeOwnsPlayback = browserPlayback.state == .connecting
+            || browserPlayback.isConnected
+        return AudioFaceControls(
+            enabled: chromeOwnsPlayback
+                || !settings.audioURL.isEmpty
+                || audio.isPlaying
+                || !audio.currentURL.isEmpty,
+            isPlaying: chromeOwnsPlayback ? browserPlayback.isPlaying : audio.isPlaying,
+            usesBrowserPlayback: chromeOwnsPlayback,
+            drawerOpen: videoSurfaceOpen,
+            drawerIsWorking: browserPlayback.state == .connecting,
             togglePlay: {
+                guard browserPlayback.state != .connecting else { return }
+                if browserPlayback.isConnected {
+                    browserPlayback.togglePlayback()
+                    return
+                }
                 if audio.isPlaying { audio.pause() }
                 else { audio.resume(stored: settings.audioURL) }
             },
@@ -48,6 +61,11 @@ struct HUDRootView: View {
         )
     }
 
+    private var videoSurfaceOpen: Bool {
+        (browserPlayback.isConnected && browserPlayback.isCompanionPresented)
+            || audio.videoOpen
+    }
+
     // The Blueprint face reads as a drafting sheet, so it wants hard, near-square
     // corners; every other face keeps the soft frosted-HUD radius.
     private var baseRadius: CGFloat {
@@ -59,7 +77,7 @@ struct HUDRootView: View {
     // HUD and drawer read as one continuous block rather than two cards kissing.
     private var cornerRadii: RectangleCornerRadii {
         let r = baseRadius
-        guard !chrome.isTiny, audio.videoOpen, settings.watchface != .blueprint else {
+        guard !chrome.isTiny, videoSurfaceOpen, settings.watchface != .blueprint else {
             return RectangleCornerRadii(topLeading: r, bottomLeading: r, bottomTrailing: r, topTrailing: r)
         }
         switch audio.videoEdge {
@@ -161,13 +179,24 @@ struct HUDRootView: View {
                 Spacer()
                 HStack(spacing: HudSpacing.sm) {
                     cornerButton(
-                        systemName: a.isPlaying ? "pause.fill" : "music.note",
-                        help: a.isPlaying ? "Pause music" : "Play music",
+                        systemName: a.isPlaying
+                            ? "pause.fill"
+                            : (a.usesBrowserPlayback ? "play.fill" : "music.note"),
+                        help: a.drawerIsWorking
+                            ? "Video is opening…"
+                            : (a.usesBrowserPlayback
+                                ? (a.isPlaying ? "Pause video" : "Play video")
+                                : (a.isPlaying ? "Pause music" : "Play music")),
+                        disabled: a.drawerIsWorking,
                         action: a.togglePlay
                     )
                     cornerButton(
                         systemName: a.drawerOpen ? "rectangle.fill" : "play.rectangle",
-                        help: a.drawerOpen ? "Hide video" : "Show video",
+                        help: a.drawerIsWorking
+                            ? "Opening video…"
+                            : (a.drawerOpen ? "Hide video" : "Show video"),
+                        isBusy: a.drawerIsWorking,
+                        disabled: a.drawerIsWorking,
                         action: a.toggleDrawer
                     )
                 }
@@ -176,17 +205,32 @@ struct HUDRootView: View {
         .padding(HudSpacing.sm)
     }
 
-    private func cornerButton(systemName: String, help: String, action: @escaping () -> Void) -> some View {
+    private func cornerButton(
+        systemName: String,
+        help: String,
+        isBusy: Bool = false,
+        disabled: Bool = false,
+        action: @escaping () -> Void
+    ) -> some View {
         Button(action: action) {
-            Image(systemName: systemName)
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(Color.white.opacity(0.82))
-                .frame(width: 28, height: 28)   // matches the transport's secondary buttons
-                .background(Circle().fill(Color.white.opacity(0.06)))
-                .overlay(Circle().stroke(Color.white.opacity(0.16), lineWidth: 1))
-                .contentShape(Circle())
+            Group {
+                if isBusy {
+                    ProgressView()
+                        .controlSize(.small)
+                        .tint(Color.white.opacity(0.82))
+                } else {
+                    Image(systemName: systemName)
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(Color.white.opacity(0.82))
+                }
+            }
+            .frame(width: 28, height: 28)   // matches the transport's secondary buttons
+            .background(Circle().fill(Color.white.opacity(0.06)))
+            .overlay(Circle().stroke(Color.white.opacity(0.16), lineWidth: 1))
+            .contentShape(Circle())
         }
         .buttonStyle(.plain)
+        .disabled(disabled)
         .help(help)
     }
 

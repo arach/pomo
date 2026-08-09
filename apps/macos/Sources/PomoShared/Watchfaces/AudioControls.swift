@@ -10,7 +10,9 @@ import SwiftUI
 struct AudioFaceControls {
     var enabled: Bool = false
     var isPlaying: Bool = false
+    var usesBrowserPlayback: Bool = false
     var drawerOpen: Bool = false
+    var drawerIsWorking: Bool = false
     var togglePlay: () -> Void = {}
     var toggleDrawer: () -> Void = {}
 }

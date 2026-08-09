@@ -30,6 +30,7 @@ final class HUDController {
     private let model: TimerModel
     private let settings: PomoSettings
     private let audio: AudioController
+    private let browserPlayback: BrowserPlaybackController
     private let favorites: FavoritesStore
 
     /// Opens the settings window (⌘,). Wired by AppDelegate.
@@ -44,6 +45,11 @@ final class HUDController {
     /// ⌘-Tab-able — dropping back to a menu-bar accessory when hidden).
     var onVisibilityChange: ((Bool) -> Void)?
 
+    /// Feeds the live HUD frame to linked external presentation surfaces. The
+    /// browser companion uses this to behave like one compound window while
+    /// remaining a real Chrome-owned window.
+    var onFrameChange: ((NSWindow) -> Void)?
+
     /// HUD-only chrome shared with the SwiftUI content.
     let chrome: HUDChrome
 
@@ -52,10 +58,21 @@ final class HUDController {
     private var panelFrameObserverTokens: [NSObjectProtocol] = []
     private(set) var isShown = false
 
-    init(model: TimerModel, settings: PomoSettings, audio: AudioController, favorites: FavoritesStore) {
+    /// Anchor used by linked, Pomo-owned presentation components. Exposing the
+    /// NSWindow does not expose either internal computer-use implementation.
+    var attachmentWindow: NSWindow? { panel }
+
+    init(
+        model: TimerModel,
+        settings: PomoSettings,
+        audio: AudioController,
+        browserPlayback: BrowserPlaybackController,
+        favorites: FavoritesStore
+    ) {
         self.model = model
         self.settings = settings
         self.audio = audio
+        self.browserPlayback = browserPlayback
         self.favorites = favorites
         self.chrome = HUDChrome(
             panelSize: settings.hudTinyMode ? Self.tinyContentSize : Self.fullContentSize,
@@ -76,6 +93,7 @@ final class HUDController {
         let hosting = NSHostingView(
             rootView: HUDRootView(
                 model: model, settings: settings, audio: audio, favorites: favorites,
+                browserPlayback: browserPlayback,
                 chrome: chrome,
                 onHide: { [weak self] in self?.hide() },
                 onSetTinyMode: { [weak self] tiny in self?.setTinyMode(tiny) },
@@ -238,6 +256,7 @@ final class HUDController {
                 Task { @MainActor [weak self] in
                     guard let self else { return }
                     self.savePanelFrame(panel.frame, tiny: self.chrome.isTiny)
+                    self.onFrameChange?(panel)
                 }
             },
             center.addObserver(forName: NSWindow.didResizeNotification, object: panel, queue: .main) { [weak self, weak panel] _ in
@@ -245,6 +264,7 @@ final class HUDController {
                 Task { @MainActor [weak self] in
                     guard let self else { return }
                     self.savePanelFrame(panel.frame, tiny: self.chrome.isTiny)
+                    self.onFrameChange?(panel)
                 }
             }
         ]
@@ -436,6 +456,10 @@ final class HUDController {
     // MARK: - Music
 
     private func toggleMusic() {
+        if browserPlayback.isConnected {
+            browserPlayback.togglePlayback()
+            return
+        }
         if audio.isPlaying { audio.pause() }
         else { audio.resume(stored: preferredAudioURL()) }
     }

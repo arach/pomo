@@ -11,12 +11,21 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     private lazy var model = TimerModel(settings: settings)
     private let chime = CompletionChime()
     private let audio = AudioController()
+    private let browserPlayback = BrowserPlaybackController()
     private let favorites = FavoritesStore()
     private let history = SessionHistoryStore()
-    private lazy var hud = HUDController(model: model, settings: settings, audio: audio, favorites: favorites)
+    private lazy var hud = HUDController(
+        model: model,
+        settings: settings,
+        audio: audio,
+        browserPlayback: browserPlayback,
+        favorites: favorites
+    )
     private lazy var menuBar = MenuBarController(model: model, settings: settings, audio: audio, favorites: favorites)
     private var settingsWindow: NSWindow?
     private var statsWindow: NSWindow?
+    private var terminationPreparationStarted = false
+    private var terminationReplySent = false
 
     public override init() {
         super.init()
@@ -24,6 +33,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
 
     public func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
+        refreshChromeProfileSelection()
 
         // Timer → menu-bar countdown + completion behaviour.
         model.onTick = { [weak self] in
@@ -105,14 +115,26 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
 
         hud.onOpenSettings = { [weak self] in self?.showSettings() }
         hud.onVideoCommand = { [weak self] command in
-            self?.deferVideoCommandToPomoAmp(command) ?? false
+            guard let self else { return false }
+            if self.handleBrowserVideoCommand(command) {
+                return true
+            }
+            return self.deferVideoCommandToPomoAmp(command)
         }
         // While the HUD is on screen, run as a regular Dock app so it shows an
         // icon and is reachable via ⌘-Tab; drop back to a menu-bar accessory
         // when it's hidden. Also keeps state.json's hudVisible fresh.
-        hud.onVisibilityChange = { [weak self] _ in
-            self?.updateActivationPolicy()
-            self?.writeState()
+        hud.onVisibilityChange = { [weak self] visible in
+            guard let self else { return }
+            self.browserPlayback.setCompanionVisible(
+                visible,
+                beside: self.hud.attachmentWindow
+            )
+            self.updateActivationPolicy()
+            self.writeState()
+        }
+        hud.onFrameChange = { [weak self] window in
+            self?.browserPlayback.redockBeside(window)
         }
 
         // Audio playback state can change asynchronously (web player events),
@@ -151,6 +173,30 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    public func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard !terminationPreparationStarted else { return .terminateLater }
+        terminationPreparationStarted = true
+        Task { [weak self, weak sender] in
+            await self?.browserPlayback.restoreBeforeTermination()
+            self?.finishTermination(sender)
+        }
+        // Window restoration is best-effort and must never make the app
+        // impossible to restart. A stuck AX operation gets a short grace period,
+        // then Pomo completes termination so the development/test loop remains
+        // deterministic.
+        Task { [weak self, weak sender] in
+            try? await Task.sleep(for: .milliseconds(900))
+            self?.finishTermination(sender)
+        }
+        return .terminateLater
+    }
+
+    private func finishTermination(_ application: NSApplication?) {
+        guard !terminationReplySent else { return }
+        terminationReplySent = true
+        application?.reply(toApplicationShouldTerminate: true)
+    }
+
     private func registerSummonHotkey() {
         let (keyCode, modifiers) = settings.hotkeyCarbon
         HotkeyManager.shared.register(id: 1, keyCode: keyCode, modifiers: modifiers) { [weak self] in
@@ -183,6 +229,10 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     // MARK: - Audio helpers
 
     private func toggleAudio() {
+        if browserPlayback.isConnected {
+            browserPlayback.togglePlayback()
+            return
+        }
         if audio.isPlaying {
             audio.pause()
         } else {
@@ -201,6 +251,54 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         if let url = settings.audioURL(for: model.sessionType) { return url }
         if !settings.audioURL.isEmpty { return settings.audioURL }
         return favorites.items.first?.url ?? ""
+    }
+
+    /// Routes YouTube video presentation to the real Chrome companion. Audio-only
+    /// playback remains on the legacy engine until the browser path has full
+    /// transport and observable-state parity.
+    private func handleBrowserVideoCommand(_ command: PomoCommand) -> Bool {
+        let url = preferredAudioURL()
+        guard browserPlayback.isConnected
+                || BrowserPlaybackController.prefersCompanion(for: url)
+        else {
+            return false
+        }
+
+        let anchor = hud.attachmentWindow
+        switch command {
+        case .videoShow, .videoPage, .videoPlayer:
+            audio.setVideoVisible(false)
+            if browserPlayback.isConnected {
+                browserPlayback.showCompanion(beside: anchor)
+            } else {
+                audio.stop()
+                hud.show()
+                browserPlayback.openCompanion(
+                    urlString: url,
+                    profileDirectory: settings.chromeProfileDirectory,
+                    beside: hud.attachmentWindow
+                )
+            }
+        case .videoHide:
+            audio.setVideoVisible(false)
+            browserPlayback.hideCompanion()
+        case .videoToggle:
+            audio.setVideoVisible(false)
+            if browserPlayback.isConnected {
+                browserPlayback.toggleCompanion(beside: anchor)
+            } else {
+                audio.stop()
+                hud.show()
+                browserPlayback.openCompanion(
+                    urlString: url,
+                    profileDirectory: settings.chromeProfileDirectory,
+                    beside: hud.attachmentWindow
+                )
+            }
+        default:
+            return false
+        }
+        return true
     }
 
     // MARK: - Agent control (pomo:// scheme)
@@ -263,19 +361,24 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         case .logout: audio.clearLogin()
         case .selectAccount(let index): audio.setAccount(index)
         case .videoShow:
+            if handleBrowserVideoCommand(command) { break }
             if deferVideoCommandToPomoAmp(command) { break }
             audio.setVideoVisible(true)
         case .videoHide:
+            if handleBrowserVideoCommand(command) { break }
             if deferVideoCommandToPomoAmp(command) { break }
             audio.setVideoVisible(false)
         case .videoToggle:
+            if handleBrowserVideoCommand(command) { break }
             if deferVideoCommandToPomoAmp(command) { break }
             audio.toggleVideo()
         case .videoPage:
+            if handleBrowserVideoCommand(command) { break }
             if deferVideoCommandToPomoAmp(command) { break }
             hud.show()
             audio.setOriginalPageVisible(true)
         case .videoPlayer:
+            if handleBrowserVideoCommand(command) { break }
             if deferVideoCommandToPomoAmp(command) { break }
             audio.setOriginalPageVisible(false)
         case .videoBrowser: audio.openInBrowser()
@@ -422,6 +525,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func showSettings() {
+        refreshChromeProfileSelection()
         // A menu-bar (accessory) app can't bring a window to the front on its own;
         // switch to a regular activation policy while Settings is open so the
         // window is focusable, then drop back to accessory when it closes.
@@ -435,18 +539,37 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         let view = SettingsView(
             settings: settings,
             favorites: favorites,
-            account: audio.account,
+            browserPlayback: browserPlayback,
             soundCloudAccount: audio.soundCloudAccount,
             onClose: { [weak self] in self?.settingsWindow?.close() },
             onAudioPlay: { [weak self] url in self?.audio.play(urlString: url) },
             onAudioPause: { [weak self] in self?.audio.pause() },
             onAudioStop: { [weak self] in self?.audio.stop() },
-            onSignIn: { [weak self] in self?.audio.signIn() },
-            onSignOut: { [weak self] in self?.audio.clearLogin() },
-            onImportLogin: { [weak self] in self?.audio.showImportLogin() },
             onSoundCloudSignIn: { [weak self] in self?.audio.signInSoundCloud() },
             onSoundCloudSignOut: { [weak self] in self?.audio.clearSoundCloudLogin() },
-            onSoundCloudImportLogin: { [weak self] in self?.audio.showSoundCloudImportLogin() }
+            onSoundCloudImportLogin: { [weak self] in self?.audio.showSoundCloudImportLogin() },
+            onOpenBrowserModule: { [weak self] url, profileDirectory in
+                guard let self else { return }
+                self.hud.show()
+                self.browserPlayback.openCompanion(
+                    urlString: url,
+                    profileDirectory: profileDirectory,
+                    beside: self.hud.attachmentWindow
+                )
+            },
+            onSwitchBrowserProfile: { [weak self] profileDirectory in
+                guard let self else { return }
+                self.hud.show()
+                self.browserPlayback.switchCompanionProfile(
+                    to: profileDirectory,
+                    beside: self.hud.attachmentWindow
+                )
+            },
+            onPlaceBrowser: { [weak self] in
+                guard let self else { return }
+                self.hud.show()
+                self.browserPlayback.placeBeside(self.hud.attachmentWindow)
+            }
         )
         let window = NSWindow(contentViewController: NSHostingController(rootView: view))
         window.title = "Pomo Settings"
@@ -474,6 +597,15 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         // become-key after activation), so it sticks either way.
         window.makeFirstResponder(nil)
         DispatchQueue.main.async { [weak window] in window?.makeFirstResponder(nil) }
+    }
+
+    private func refreshChromeProfileSelection() {
+        browserPlayback.refreshChromeProfiles()
+        let stored = settings.chromeProfileDirectory
+        if browserPlayback.profile(for: stored) != nil { return }
+        guard let fallback = browserPlayback.defaultProfileDirectory else { return }
+        settings.chromeProfileDirectory = fallback
+        settings.saveNow()
     }
 
     private func showStats() {

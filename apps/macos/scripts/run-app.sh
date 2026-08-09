@@ -57,12 +57,24 @@ fi
 
 configuration=release
 restart=false
-# Ad-hoc sign by default. `bundle_swiftpm_frameworks` runs `install_name_tool`
-# after the linker's signature, invalidating it; macOS 26 on Apple Silicon then
-# SIGKILLs the app at launch with "Code Signature Invalid" (older macOS did not).
-# Without this the documented `run-app.sh --debug` flow builds fine and dies on
-# launch. `--sign IDENTITY` still overrides for real signing.
-sign_identity="-"
+# Prefer a stable Developer ID when one is available. Accessibility permission
+# is bound to the app's code requirement; ad-hoc signing changes that identity
+# on every rebuild and can leave a stale or missing System Settings row.
+# Contributors without a signing identity still get a launchable ad-hoc build.
+default_sign_identity() {
+  if [[ -n "${POMO_SIGN_IDENTITY:-}" ]]; then
+    printf '%s\n' "$POMO_SIGN_IDENTITY"
+    return
+  fi
+
+  local identity
+  identity="$({ security find-identity -v -p codesigning 2>/dev/null || true; } \
+    | sed -n 's/^[[:space:]]*[0-9]*)[[:space:]]*\([A-F0-9]\{40\}\)[[:space:]]*"Developer ID Application:[^"]*".*/\1/p' \
+    | head -n 1)"
+  printf '%s\n' "${identity:--}"
+}
+
+sign_identity="$(default_sign_identity)"
 
 pomo_process_lines() {
   ps -axo pid=,command= | awk -v app="$app_name" '$0 ~ "/" app "\\.app/Contents/MacOS/" app "$"'
@@ -173,8 +185,8 @@ Usage: run-app.sh [--amp] [--debug] [--restart] [--no-open] [--sign IDENTITY]
   --yamp      Legacy alias for --amp
   --restart   Quit a running copy of this app before launching
   --no-open   Build + bundle only; don't launch
-  --sign IDENTITY  Code-sign the app bundle with IDENTITY. Defaults to "-"
-                   (ad-hoc), which is required for the app to launch at all.
+  --sign IDENTITY  Code-sign with IDENTITY. Defaults to POMO_SIGN_IDENTITY,
+                   then an installed Developer ID, then ad-hoc ("-").
 EOF
 }
 

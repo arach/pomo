@@ -533,7 +533,7 @@ private struct ScreenCaptureAudioPermissionAssistantView: View {
         sectionCard(title: "IF SETTINGS SHOWS AN OLD ENTRY") {
             let target = ScreenCaptureAudioPermission.permissionTarget
             HStack(alignment: .center, spacing: 14) {
-                PomoAmpPermissionAppDragTile(
+                PermissionAppDragTile(
                     appURL: target.appURL,
                     appIcon: NSWorkspace.shared.icon(forFile: target.path),
                     permissionName: ScreenCaptureAudioPermission.requirementLabel,
@@ -643,7 +643,12 @@ private struct ScreenCaptureAudioPermissionAssistantView: View {
     }
 }
 
-private struct PomoAmpPermissionAppDragTile: NSViewRepresentable {
+/// Native app-bundle drag source for macOS privacy lists.
+///
+/// System Settings expects the pasteboard representations supplied by `NSURL`;
+/// a string containing a file URL can look draggable without actually adding
+/// the application to the permission list.
+struct PermissionAppDragTile: NSViewRepresentable {
     let appURL: URL
     let appIcon: NSImage
     let permissionName: String
@@ -651,8 +656,8 @@ private struct PomoAmpPermissionAppDragTile: NSViewRepresentable {
     var onDragStarted: () -> Void = {}
     var onDragCompleted: () -> Void = {}
 
-    func makeNSView(context: Context) -> PomoAmpPermissionAppDragTileView {
-        PomoAmpPermissionAppDragTileView(
+    func makeNSView(context: Context) -> PermissionAppDragTileView {
+        PermissionAppDragTileView(
             appURL: appURL,
             appIcon: appIcon,
             permissionName: permissionName,
@@ -662,7 +667,7 @@ private struct PomoAmpPermissionAppDragTile: NSViewRepresentable {
         )
     }
 
-    func updateNSView(_ nsView: PomoAmpPermissionAppDragTileView, context: Context) {
+    func updateNSView(_ nsView: PermissionAppDragTileView, context: Context) {
         nsView.appURL = appURL
         nsView.appIcon = appIcon
         nsView.permissionName = permissionName
@@ -672,7 +677,7 @@ private struct PomoAmpPermissionAppDragTile: NSViewRepresentable {
     }
 }
 
-private final class PomoAmpPermissionAppDragTileView: NSView, NSDraggingSource {
+final class PermissionAppDragTileView: NSView, NSDraggingSource {
     var appURL: URL { didSet { updateToolTip(); needsDisplay = true } }
     var appIcon: NSImage { didSet { needsDisplay = true } }
     var permissionName: String { didSet { updateToolTip() } }
@@ -700,6 +705,10 @@ private final class PomoAmpPermissionAppDragTileView: NSView, NSDraggingSource {
         self.onDragCompleted = onDragCompleted
         super.init(frame: .zero)
         updateToolTip()
+        setAccessibilityElement(true)
+        setAccessibilityRole(.group)
+        setAccessibilityLabel("Application drag source")
+        setAccessibilityHelp("Drag this application into the (permissionName) list in System Settings.")
     }
 
     required init?(coder: NSCoder) {
@@ -807,12 +816,9 @@ private final class PomoAmpPermissionAppDragTileView: NSView, NSDraggingSource {
         dragStartLocation = nil
         onDragStarted()
 
-        let pasteboardItem = NSPasteboardItem()
-        pasteboardItem.setString(appURL.absoluteString, forType: .fileURL)
-        pasteboardItem.setString(appURL.absoluteString, forType: .URL)
-        pasteboardItem.setString(appURL.path, forType: .string)
-
-        let draggingItem = NSDraggingItem(pasteboardWriter: pasteboardItem)
+        // NSURL supplies the binary file URL, legacy filename, and application
+        // bundle pasteboard representations that System Settings recognizes.
+        let draggingItem = NSDraggingItem(pasteboardWriter: appURL as NSURL)
         let imageSize = NSSize(width: 64, height: 64)
         let imageFrame = NSRect(
             x: bounds.midX - imageSize.width / 2,

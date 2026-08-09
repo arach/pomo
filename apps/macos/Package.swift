@@ -18,8 +18,19 @@ let package = Package(
     ],
     targets: [
         .target(
+            name: "PomoWindowing",
+            path: "Sources/PomoWindowing"
+        ),
+        .target(
+            name: "PomoComputerUse",
+            dependencies: ["PomoWindowing"],
+            path: "Sources/PomoComputerUse"
+        ),
+        .target(
             name: "PomoShared",
             dependencies: [
+                "PomoWindowing",
+                "PomoComputerUse",
                 .product(name: "HudsonUI", package: "hudsonkit-xcframework"),
                 .product(name: "HudsonShell", package: "hudsonkit-xcframework"),
             ],
@@ -37,6 +48,16 @@ let package = Package(
             name: "PomoAmp",
             dependencies: ["PomoShared"],
             path: "Sources/PomoAmp"
+        ),
+        .testTarget(
+            name: "PomoWindowingTests",
+            dependencies: ["PomoWindowing"],
+            path: "Tests/PomoWindowingTests"
+        ),
+        .testTarget(
+            name: "PomoComputerUseTests",
+            dependencies: ["PomoComputerUse"],
+            path: "Tests/PomoComputerUseTests"
         )
     ]
 )

@@ -41,6 +41,9 @@ final class PomoSettings {
     // Background audio (YouTube / web link)
     var audioURL: String = ""
     var audioVolume: Double = 0.6
+    // Stable Chrome profile directory (for example `Default` or `Profile 3`).
+    // The user-facing name/email remains owned by Chrome's Local State index.
+    var chromeProfileDirectory: String = ""
     var focusAudioURL: String = ""
     var shortBreakAudioURL: String = ""
     var longBreakAudioURL: String = ""
@@ -215,6 +218,7 @@ final class PomoSettings {
         var hotkeyDisplay: String?
         var audioURL: String?
         var audioVolume: Double?
+        var chromeProfileDirectory: String?
         var focusAudioURL: String?
         var shortBreakAudioURL: String?
         var longBreakAudioURL: String?
@@ -243,6 +247,7 @@ final class PomoSettings {
             hotkeyDisplay: hotkeyDisplay,
             audioURL: audioURL,
             audioVolume: audioVolume,
+            chromeProfileDirectory: chromeProfileDirectory,
             focusAudioURL: focusAudioURL,
             shortBreakAudioURL: shortBreakAudioURL,
             longBreakAudioURL: longBreakAudioURL,
@@ -271,6 +276,9 @@ final class PomoSettings {
         if let display = dto.hotkeyDisplay, !display.isEmpty { hotkeyDisplay = display }
         if let url = dto.audioURL { audioURL = url }
         if let vol = dto.audioVolume { audioVolume = min(1.0, max(0.0, vol)) }
+        if let directory = dto.chromeProfileDirectory {
+            chromeProfileDirectory = directory
+        }
         if let url = dto.focusAudioURL { focusAudioURL = url }
         if let url = dto.shortBreakAudioURL { shortBreakAudioURL = url }
         if let url = dto.longBreakAudioURL { longBreakAudioURL = url }

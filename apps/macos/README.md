@@ -39,9 +39,9 @@ Useful variants:
 ```sh
 scripts/run-app.sh --debug          # faster local build
 scripts/run-app.sh --restart        # quit a running copy before launching
-scripts/run-app.sh --no-open        # build dist/Pomo.app without launching
+scripts/run-app.sh --no-open        # build + stably sign when available; don't launch
 scripts/run-app.sh --amp --debug    # build and launch the Pomo Amp music-player app
-scripts/run-app.sh --no-open --sign -  # local ad-hoc signature
+scripts/run-app.sh --no-open --sign -  # force an ad-hoc signature
 scripts/build-dmg.sh --local        # build a one-app DMG with nested Pomo Amp
 open dist/Pomo.app                  # launch the built app later
 ```
@@ -87,11 +87,15 @@ builds should launch without the prompt.
 
 ### Signed builds
 
-For local development, ad-hoc signing is enough to give the bundle a code
-signature on your Mac:
+For local development, `run-app.sh` automatically prefers an installed
+Developer ID certificate. That stable code identity matters for Accessibility
+permission, which can otherwise lose its System Settings row after an ad-hoc
+rebuild. If no Developer ID is available, the script falls back to ad-hoc
+signing. You can also choose an identity explicitly:
 
 ```sh
-scripts/run-app.sh --no-open --sign -
+POMO_SIGN_IDENTITY="Developer ID Application: Your Name (TEAMID)" \
+  scripts/run-app.sh --no-open
 codesign --verify --deep --strict --verbose=2 dist/Pomo.app
 open dist/Pomo.app
 ```
